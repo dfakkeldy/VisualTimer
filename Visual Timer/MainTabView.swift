@@ -49,9 +49,15 @@ struct MainTabView: View {
                 historyViewModel?.recordSaved(record)
             }
         )
+        gameViewModel.autoEnd = { SessionAutoEnd.saved() }
+        gameViewModel.onHistoryRecordDeleted = { [weak historyViewModel] id in
+            historyViewModel?.deleteRecord(id: id)
+        }
         gameViewModel.sessionStore = ActiveSessionStore(directory: documentsDirectory)
         quickTimerStore = QuickTimerStore(directory: documentsDirectory)
         _ = gameViewModel.restoreSavedSession()
+        // Before the timer ticks: a session left alone ends at the time it went quiet.
+        gameViewModel.endSessionIfAway()
 #if DEBUG
         if DesignCouncilFixture.current == nil {
             gameViewModel.enableLiveSync(directory: documentsDirectory)
@@ -59,6 +65,7 @@ struct MainTabView: View {
 #else
         gameViewModel.enableLiveSync(directory: documentsDirectory)
 #endif
+        gameViewModel.updateAwayEndedOffer()
         _gameViewModel = StateObject(wrappedValue: gameViewModel)
         _gameEditorViewModel = StateObject(wrappedValue: GameEditorViewModel(templateLibrary: templateLibrary, draftDirectory: documentsDirectory))
         _historyViewModel = StateObject(wrappedValue: historyViewModel)
@@ -133,7 +140,17 @@ struct MainTabView: View {
                 WatchTemplateConnectivity.shared.retryLatestSnapshot()
             }
         }
+        // App-wide, not per window: on iPad the app is away only when every
+        // window is. Foreground arrives before the scene turns active.
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in
+            gameViewModel.appWentAway()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
+            gameViewModel.appReturned()
+        }
         .task {
+            // On screen means in use, also on a launch that skips the phase change.
+            gameViewModel.appReturned()
             WatchTemplateConnectivity.shared.activate()
             gameEditorViewModel.refreshSavedTemplates()
             if gameViewModel.restoreSavedSession() {

@@ -111,6 +111,72 @@ struct LiveRoutineSession: Codable {
         return true
     }
 
+    /// The step after this one, or nil on the last step of the last repeat.
+    private var following: (step: Int, repetition: Int)? {
+        if step + 1 < plan.activeRounds.count { return (step + 1, repetition) }
+        return repetition < plan.roundCount ? (0, repetition + 1) : nil
+    }
+
+    /// When the session went quiet: when the app was left, or later, when the
+    /// step still counting down at that moment ran out.
+    func idleSince(awaySince: Date) -> Date {
+        // Never before the last thing recorded, such as a step a background
+        // tick started after the app was left.
+        let quiet = max(awaySince, events.last?.timestamp ?? awaySince)
+        guard phase == .running, let anchor else { return quiet }
+        return max(quiet, anchor.addingTimeInterval(TimeInterval(round.durationSeconds) - elapsedBeforeRun))
+    }
+
+    /// The moment to end at, if the session was left alone for `timeout`.
+    /// A running last step is left to complete the routine instead.
+    func awayEnd(awaySince: Date, timeout: TimeInterval, now: Date) -> Date? {
+        guard !terminal, !(phase == .running && following == nil) else { return nil }
+        let idle = idleSince(awaySince: awaySince)
+        return now.timeIntervalSince(idle) >= timeout ? idle : nil
+    }
+
+    /// Ends a session left alone, at the moment it went quiet. A step that ran
+    /// out finishes then, and nothing new starts after it.
+    mutating func endAway(at time: Date) {
+        if phase == .running {
+            elapsedBeforeRun = elapsed(at: time)
+            if elapsedBeforeRun >= TimeInterval(round.durationSeconds) {
+                events.append(.roundFinished(playerName: round.name, timestamp: time))
+            }
+        }
+        phase = .ended; anchor = nil
+        events.append(.gameEnded(timestamp: time))
+        revision += 1
+    }
+
+    /// Picks up a session that ended because it was left alone. Ended ids never
+    /// return, so this is a new session at the same place, not running, that
+    /// keeps the earlier events. A step that had run out moves on to the next.
+    init?(resuming ended: LiveRoutineSession, authority: UUID, now: Date) {
+        guard ended.phase == .ended, ended.valid() else { return nil }
+        var events = ended.events
+        if case .gameEnded = events.last { events.removeLast() }
+        var step = ended.step, repetition = ended.repetition, elapsed = ended.elapsedBeforeRun
+        if elapsed >= TimeInterval(ended.round.durationSeconds) {
+            guard let next = ended.following else { return nil }
+            (step, repetition, elapsed) = (next.step, next.repetition, 0)
+            let round = ended.plan.activeRounds[step]
+            events.append(.roundStarted(playerName: round.name, emoji: round.emoji, timestamp: now))
+        }
+        self.version = 1
+        self.id = UUID()
+        self.authority = authority
+        self.plan = ended.plan
+        self.planHash = ended.planHash
+        self.startedAt = ended.startedAt
+        self.events = events
+        self.step = step
+        self.repetition = repetition
+        self.elapsedBeforeRun = elapsed
+        self.phase = elapsed > 0 ? .paused : .waiting
+        self.anchor = nil
+    }
+
     private mutating func advance(at now: Date) {
         if step + 1 < plan.activeRounds.count { step += 1; enter(at: now) }
         else if repetition < plan.roundCount { repetition += 1; step = 0; enter(at: now) }
@@ -147,6 +213,10 @@ struct LiveRoutineJournal: Codable {
     var clockDate: Date?
     var clockContinuous: TimeInterval?
     var clockBoot: String?
+    /// When the app last left the foreground with this journal, until it returns.
+    var awaySince: Date?
+    /// The session that ended because it was left alone, while it can be resumed.
+    var resumable: LiveRoutineSession?
 
     mutating func receive(_ incoming: LiveRoutineSession) -> Bool {
         guard incoming.valid(), !retired.contains(incoming.id) else { return false }
@@ -225,6 +295,10 @@ final class LiveRoutineController {
     var changed: (() -> Void)?
     var saveHistory: ((LiveRoutineSession) -> Bool)?
     var expired: (() -> Void)?
+    /// How long the app may be away before an owned session ends; nil never ends it.
+    var awayTimeout: () -> TimeInterval? = { nil }
+    /// Called after a session left alone was ended and saved.
+    var endedAway: (() -> Void)?
     private(set) var pending: UUID?
     private(set) var note: String?
     private(set) var lastSynced: Date?
@@ -244,6 +318,8 @@ final class LiveRoutineController {
         let identity = (try? String(contentsOf: identityURL, encoding: .utf8)).flatMap(UUID.init(uuidString:)) ?? decoded?.device ?? UUID()
         try? identity.uuidString.write(to: identityURL, atomically: true, encoding: .utf8)
         var loaded = decoded ?? LiveRoutineJournal(device: identity)
+        // A damaged resume offer is dropped on its own; it never blocks the journal.
+        if loaded.resumable?.valid() == false { loaded.resumable = nil }
         if (decoded == nil && FileManager.default.fileExists(atPath: url.path)) || loaded.current?.valid() == false || loaded.conflict?.valid() == false {
             try? FileManager.default.moveItem(at: url, to: url.appendingPathExtension(UUID().uuidString + ".invalid"))
             loaded.current = nil; loaded.conflict = nil
@@ -274,11 +350,14 @@ final class LiveRoutineController {
         return frozenRemoteDate ?? journal.current?.anchor ?? now
     }
 
-    func activate() { transport.activate(); transport.replayLiveContext(); tick(); publish(); handshake() }
+    func activate() { transport.activate(); transport.replayLiveContext(); commitHistoryIfNeeded(); tick(); publish(); handshake() }
 
     func start(_ plan: GameSequence) {
         guard storageHealthy, journal.current?.terminal != false else { changed?(); return }
+        commitHistoryIfNeeded()
         if let old = journal.current { journal.retired.insert(old.id) }
+        // A resumable session History never received is kept, not dropped.
+        if let ended = journal.resumable, journal.historyCommitted.contains(ended.id) { journal.resumable = nil }
         journal.current = try? LiveRoutineSession(plan: plan, authority: journal.device, now: now)
         journal.joinedSession = journal.current?.id
         note = nil; commit()
@@ -286,6 +365,8 @@ final class LiveRoutineController {
 
     func dismiss() {
         guard journal.current?.terminal == true else { return }
+        // Last chance for a History write that failed when the session ended.
+        commitHistoryIfNeeded()
         if let state = journal.current { journal.retired.insert(state.id) }
         journal.current = nil; journal.joinedSession = nil; commit()
     }
@@ -302,6 +383,9 @@ final class LiveRoutineController {
     func tick() {
         if !storageHealthy { _ = persist() }
         guard storageHealthy, owner, var state = journal.current else { return }
+        // Before reconcile, which would start the next step now and hide how
+        // long the session sat untouched.
+        if endIfAway() { return }
         if state.reconcile(at: now) {
             journal.current = state
             expired?()
@@ -309,7 +393,60 @@ final class LiveRoutineController {
         }
     }
 
+    // MARK: Time away
+
+    /// The app left the foreground. Saved, so a relaunch still knows.
+    func wentAway() {
+        journal.awaySince = now; persist()
+    }
+
+    /// The app is in front again: end a session left alone too long, then
+    /// forget the time away.
+    func returned() {
+        endIfAway()
+        guard journal.awaySince != nil else { return }
+        journal.awaySince = nil; persist()
+    }
+
+    /// Ends the owned session if nobody came back to it in time. The ended
+    /// session reaches History and stays resumable in the same write.
+    @discardableResult
+    private func endIfAway() -> Bool {
+        guard storageHealthy, owner, let away = journal.awaySince, let timeout = awayTimeout(),
+              var state = journal.current,
+              let end = state.awayEnd(awaySince: away, timeout: timeout, now: now) else { return false }
+        state.endAway(at: end)
+        journal.current = state
+        journal.resumable = state
+        commit()
+        guard journal.current?.terminal == true else { return false }
+        // Leave the ended session on screen until History has it, so a failed
+        // write is retried rather than dismissed.
+        if journal.historyCommitted.contains(state.id) { endedAway?() }
+        return true
+    }
+
+    /// Continues the session that ended while left alone, as a new session
+    /// this device controls. Refused while another routine is under way.
+    @discardableResult
+    func resumeAway() -> Bool {
+        guard storageHealthy, journal.current?.terminal != false, let ended = journal.resumable,
+              let state = LiveRoutineSession(resuming: ended, authority: journal.device, now: now) else { return false }
+        if let old = journal.current { journal.retired.insert(old.id) }
+        journal.current = state; journal.joinedSession = state.id; journal.resumable = nil
+        journal.awaySince = nil
+        note = nil; commit()
+        return journal.current?.id == state.id
+    }
+
+    func discardResumable() {
+        guard journal.resumable != nil else { return }
+        journal.resumable = nil; persist(); changed?()
+    }
+
     func perform(_ action: LiveRoutineCommand.Action) {
+        // A tap here means the app is in use, whatever the away time says.
+        journal.awaySince = nil
         guard canControl, let state = journal.current, !state.terminal else { return }
         let command = LiveRoutineCommand(session: state.id, revision: state.revision, occurrence: state.occurrence, action: action)
         if owner { tick(); _ = apply(command); return }
@@ -357,6 +494,11 @@ final class LiveRoutineController {
 
     private func command(_ data: Data, reply: @escaping (Data) -> Void) {
         let command = try? JSONDecoder().decode(LiveRoutineCommand.self, from: data)
+        // A command for the current step is someone using the routine. Stale
+        // or repeated commands don't count.
+        if journal.awaySince != nil, let command, var probe = journal.current, probe.apply(command, at: now) {
+            journal.awaySince = now
+        }
         tick()
         let result = command.map { apply($0) }
         reply(encoded(ack: command?.id, result: result, compact: true) ?? Data())

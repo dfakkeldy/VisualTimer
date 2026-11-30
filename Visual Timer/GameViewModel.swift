@@ -14,6 +14,43 @@ enum GamePhase {
     case gameOver
 }
 
+// MARK: - Ending sessions left alone
+
+/// How long the app may sit in the background before its session ends. A step
+/// still counting down keeps the session alive until it runs out.
+struct SessionAutoEnd: Equatable {
+    static let minutesKey = "turntimer.autoEndMinutes"
+    static let defaultMinutes = 10
+    /// The Settings choices, in minutes; 0 is Off.
+    static let choices = [0, 5, 10, 15, 30, 60]
+    static let off = SessionAutoEnd(minutes: 0)
+
+    /// Seconds away before the session ends; nil when Off.
+    let timeout: TimeInterval?
+
+    init(minutes: Int) {
+        timeout = minutes > 0 ? TimeInterval(minutes * 60) : nil
+    }
+
+    /// The choice saved in Settings, 10 minutes until one is made.
+    static func saved(in defaults: UserDefaults = .standard) -> SessionAutoEnd {
+        SessionAutoEnd(minutes: defaults.object(forKey: minutesKey) as? Int ?? defaultMinutes)
+    }
+
+    /// When the session went quiet: when the app was left, or later, when a
+    /// step still counting down ran out.
+    static func idleSince(awaySince: Date, stepRunsOutAt: Date?) -> Date {
+        max(awaySince, stepRunsOutAt ?? awaySince)
+    }
+}
+
+/// A session that ended because it was left alone, offered on the timer screen.
+struct AwayEndedOffer: Equatable {
+    let title: String
+    /// Where it picks up, in plain words: "Dress, step 2 of 3".
+    let place: String
+}
+
 // MARK: - Game View Model
 
 @MainActor
@@ -38,6 +75,8 @@ final class GameViewModel: ObservableObject {
         controller.saveHistory = { [weak self] state in self?.saveLiveHistory(state) ?? false }
         controller.changed = { [weak self] in self?.projectLive() }
         controller.expired = { [weak self] in self?.timerViewModel.onFinish?() }
+        controller.awayTimeout = { [weak self] in self?.autoEnd().timeout }
+        controller.endedAway = { [weak self] in self?.leaveEndedLiveSession() }
         timerViewModel.liveTick = { [weak self] in
             guard let self, self.isLiveSession else { return false }
             controller.tick()
@@ -75,6 +114,7 @@ final class GameViewModel: ObservableObject {
 
     private func projectLive() {
         guard let live else { return }
+        updateAwayEndedOffer()
         if replacementConfirmed, live.pending == nil, live.note == nil, live.journal.current?.terminal == true, let plan = pendingReplacement {
             replacementConfirmed = false; pendingReplacement = nil
             joinedLive = true; live.start(plan); return
@@ -153,6 +193,18 @@ final class GameViewModel: ObservableObject {
 
     /// Set while a stale restored session is untouched: when it really ended.
     private var staleSessionEnd: Date?
+
+    /// How long the app may be away before the session ends. Off unless the
+    /// app sets it, so the Watch and tests keep sessions until told otherwise.
+    var autoEnd: () -> SessionAutoEnd = { .off }
+    /// A session that ended while the app was away, which can be resumed.
+    @Published private(set) var awayEndedOffer: AwayEndedOffer?
+    /// Removes a History record everywhere (list, iCloud) when a session resumes.
+    var onHistoryRecordDeleted: ((UUID) -> Void)?
+    /// When the app left the foreground with a saved (not live) session.
+    private var awaySince: Date?
+    /// The id of the last record this view model saved to History.
+    private var lastRecordID: UUID?
 
     private let historyStore: HistoryStore
     private let onHistoryRecordSaved: ((GameRecord) -> Void)?
@@ -299,6 +351,7 @@ final class GameViewModel: ObservableObject {
     /// reaches History rather than vanishing.
     func loadGame(_ game: GameSequence) {
         guard !game.activeRounds.isEmpty else { return }
+        dismissAwayEndedOffer()
         if let live, !projectingLive {
             if gamePhase == .playing && !isLiveSession { endGame(clearState: true) }
             joinedLive = true
@@ -346,6 +399,8 @@ final class GameViewModel: ObservableObject {
     func handleTimerFinished() {
         if isLiveSession, let live { live.tick(); return }
         guard gamePhase == .playing else { return }
+        // A step that ran out while the app was away may end the session instead.
+        if endSessionIfAway() { return }
         if let round = currentRound {
             sessionEvents.append(.roundFinished(playerName: round.name, timestamp: Date()))
         }
@@ -489,7 +544,9 @@ final class GameViewModel: ObservableObject {
             timerTotalDuration: timerViewModel.totalDuration,
             timerProgress: timerViewModel.visualProgress,
             timerState: ActiveSessionSnapshot.TimerStateValue(timerViewModel.state),
-            savedAt: Date()
+            savedAt: Date(),
+            // A step change while in the background keeps the time away.
+            awaySince: awaySince
         ))
     }
 
@@ -519,11 +576,18 @@ final class GameViewModel: ObservableObject {
         currentRound = round
         gamePhase = .playing
         let savedAt = snapshot.savedAt ?? snapshot.gameStartDate
+        // Only a recorded trip to the background counts as time away; a new
+        // iPad window opening beside a session in use must not end it.
+        awaySince = snapshot.awaySince
         let isStale = now.timeIntervalSince(savedAt) > Self.staleSessionAge
-        staleSessionEnd = isStale ? savedAt : nil
+        // With auto-end on, a running step is left for it to judge by when
+        // the step ran out, instead of pausing it where it was saved.
+        let leftRunning = isStale && snapshot.timerState == .running && autoEnd().timeout != nil
+            && snapshot.awaySince != nil
+        staleSessionEnd = isStale && !leftRunning ? savedAt : nil
         var progress = snapshot.timerProgress
         var state = snapshot.timerState.timerState
-        if isStale && state == .running {
+        if isStale && state == .running && !leftRunning {
             progress = progress.paused(at: savedAt)
             state = .paused
             sessionEvents.append(.paused(timestamp: savedAt))
@@ -540,6 +604,175 @@ final class GameViewModel: ObservableObject {
         let place = "\(round.name), \(roundProgressText.lowercasedFirstWord)"
         resumeNote = isStale ? "You stopped at \(place)" : "Picked up where you left off: \(place)"
         return true
+    }
+
+    // MARK: - Ending Sessions Left Alone
+
+    /// The app left the foreground.
+    func appWentAway(now: Date = Date()) {
+        live?.wentAway()
+        guard !isLiveSession, gamePhase == .playing else { return }
+        awaySince = now
+        sessionStore?.markAway(now)
+    }
+
+    /// The app is in front again. Call before anything ticks the timer, so a
+    /// step that ran out while away is judged by when it ran out.
+    func appReturned(now: Date = Date()) {
+        live?.returned()
+        endSessionIfAway(now: now)
+        if awaySince != nil, gamePhase == .playing, !isLiveSession { sessionStore?.markAway(nil) }
+        awaySince = nil
+        updateAwayEndedOffer()
+    }
+
+    /// Ends a saved (not live) session nobody came back to for the auto-end
+    /// time. It reaches History, ended when it went quiet, and stays resumable.
+    @discardableResult
+    func endSessionIfAway(now: Date = Date()) -> Bool {
+        guard !isLiveSession, gamePhase == .playing, let awaySince,
+              let timeout = autoEnd().timeout, let game = gameSequence,
+              let round = currentRound, let gameStartDate else { return false }
+        let state = timerViewModel.state
+        let runsOutAt = state == .running || state == .finished ? timerViewModel.visualProgress.finishDate : nil
+        let rounds = activeRounds
+        let following: (index: Int, overall: Int)? = currentRoundIndex + 1 < rounds.count
+            ? (currentRoundIndex + 1, currentOverallRound)
+            : (currentOverallRound < totalRoundCount ? (0, currentOverallRound + 1) : nil)
+        // A running last step completes the routine instead.
+        if runsOutAt != nil && following == nil { return false }
+        // Never before the last thing recorded since the app was left.
+        let quiet = max(awaySince, sessionEvents.last?.timestamp ?? awaySince)
+        let idle = SessionAutoEnd.idleSince(awaySince: quiet, stepRunsOutAt: runsOutAt)
+        guard now.timeIntervalSince(idle) >= timeout else { return false }
+
+        var events = sessionEvents
+        var resumeAt = (index: currentRoundIndex, overall: currentOverallRound)
+        var timerDuration = timerViewModel.totalDuration
+        var progress = timerViewModel.visualProgress.paused(at: idle)
+        var timerState = ActiveSessionSnapshot.TimerStateValue(state == .paused ? .paused : .notStarted)
+        if let following, runsOutAt != nil {
+            // The step ran out: it finished then, and the next one waits.
+            events.append(.roundFinished(playerName: round.name, timestamp: idle))
+            resumeAt = following
+            timerDuration = rounds[following.index].durationSeconds
+            progress = TimerVisualProgress(totalDuration: timerDuration)
+            timerState = .notStarted
+        } else if state == .notStarted {
+            progress = TimerVisualProgress(totalDuration: timerDuration)
+        }
+        let snapshot = ActiveSessionSnapshot(
+            game: game,
+            currentRoundIndex: resumeAt.index,
+            currentOverallRound: resumeAt.overall,
+            totalRoundCount: totalRoundCount,
+            sessionEvents: events,
+            gameStartDate: gameStartDate,
+            timerTotalDuration: timerDuration,
+            timerProgress: progress,
+            timerState: timerState,
+            savedAt: idle
+        )
+        // Another iPad window over the same files already ended this session:
+        // leave it to that one, so History gets a single record.
+        if let parked = sessionStore?.loadResumable(), parked.snapshot.gameStartDate == gameStartDate {
+            self.awaySince = nil
+            resetSession(clearState: true, saveRecord: false)
+            updateAwayEndedOffer()
+            return true
+        }
+        // Keep the session if its resumable copy can't be written (a full
+        // disk): nothing is cleared until it is safe.
+        if let sessionStore, !sessionStore.saveResumable(ResumableSession(snapshot: snapshot, historyID: nil)) {
+            return false
+        }
+        sessionEvents = events
+        self.awaySince = nil
+        staleSessionEnd = idle
+        resumeNote = nil
+        lastRecordID = nil
+        resetSession(clearState: true, saveRecord: true)
+        if let lastRecordID {
+            sessionStore?.saveResumable(ResumableSession(snapshot: snapshot, historyID: lastRecordID))
+        }
+        updateAwayEndedOffer()
+        return true
+    }
+
+    /// Continues the session that ended while the app was away, paused where
+    /// it stopped, as the same History record.
+    func resumeAwayEndedSession() {
+        guard gamePhase == .idle else { return }
+        if let live, let ended = live.journal.resumable {
+            guard live.resumeAway() else { updateAwayEndedOffer(); return }
+            removeHistoryRecord(ended.id)
+            joinedLive = true
+            projectLive()
+        } else if let sessionStore, let parked = sessionStore.loadResumable() {
+            sessionStore.save(parked.snapshot)
+            // The offer is kept until the session is really back.
+            guard restoreSavedSession() else { updateAwayEndedOffer(); return }
+            sessionStore.clearResumable()
+            if let id = parked.historyID { removeHistoryRecord(id) }
+            awaySince = nil
+            staleSessionEnd = nil
+            if case .roundFinished = parked.snapshot.sessionEvents.last, let round = currentRound {
+                sessionEvents.append(.roundStarted(playerName: round.name, emoji: round.emoji, timestamp: Date()))
+            }
+            let note = resumeNote
+            saveSession()
+            resumeNote = note
+        }
+        updateAwayEndedOffer()
+    }
+
+    func dismissAwayEndedOffer() {
+        live?.discardResumable()
+        sessionStore?.clearResumable()
+        awayEndedOffer = nil
+    }
+
+    /// Shows the resume offer for whichever session ended while away.
+    func updateAwayEndedOffer() {
+        if let ended = live?.journal.resumable, ended.valid() {
+            let rounds = ended.plan.activeRounds
+            var index = ended.step
+            if ended.elapsedBeforeRun >= TimeInterval(ended.round.durationSeconds) {
+                index = index + 1 < rounds.count ? index + 1 : 0
+            }
+            awayEndedOffer = Self.offer(for: ended.plan, at: index)
+        } else if let parked = sessionStore?.loadResumable() {
+            awayEndedOffer = Self.offer(for: parked.snapshot.game, at: parked.snapshot.currentRoundIndex)
+        } else {
+            awayEndedOffer = nil
+        }
+    }
+
+    private static func offer(for game: GameSequence, at index: Int) -> AwayEndedOffer? {
+        let rounds = game.activeRounds
+        guard rounds.indices.contains(index) else { return nil }
+        let players = rounds.filter(\.countsAsPlayer)
+        let place: String
+        if players.isEmpty {
+            place = "step \(index + 1) of \(rounds.count)"
+        } else {
+            let turn = rounds[...index].filter(\.countsAsPlayer).count
+            place = "turn \(max(turn, 1)) of \(players.count)"
+        }
+        return AwayEndedOffer(title: game.title, place: "\(rounds[index].name), \(place)")
+    }
+
+    /// The live session ended while away has reached History: show the idle screen.
+    private func leaveEndedLiveSession() {
+        live?.dismiss()
+        joinedLive = false
+        resetSession(clearState: true, saveRecord: false)
+        updateAwayEndedOffer()
+    }
+
+    private func removeHistoryRecord(_ id: UUID) {
+        historyStore.delete(id: id)
+        onHistoryRecordDeleted?(id)
     }
 
     // MARK: - Elapsed Timer
@@ -603,6 +836,7 @@ final class GameViewModel: ObservableObject {
             roundColors: Dictionary(activeRounds.map { ($0.name, $0.color) }, uniquingKeysWith: { first, _ in first })
         )
         lastRecordSaved = historyStore.save(record)
+        lastRecordID = lastRecordSaved ? record.id : nil
         if lastRecordSaved {
             onHistoryRecordSaved?(record)
         }
@@ -645,6 +879,15 @@ struct ActiveSessionSnapshot: Codable {
     var timerState: TimerStateValue
     /// When the snapshot was written; nil in snapshots from before this field.
     var savedAt: Date?
+    /// When the app left the foreground with this session; nil while in use.
+    var awaySince: Date?
+}
+
+/// A saved session that ended while the app was away, kept so it can resume.
+struct ResumableSession: Codable {
+    var snapshot: ActiveSessionSnapshot
+    /// The History record its ending wrote, removed again if it resumes.
+    var historyID: UUID?
 }
 
 private extension String {
@@ -658,12 +901,40 @@ private extension String {
 /// discarded rather than restored.
 struct ActiveSessionStore {
     private let url: URL
+    private let resumableURL: URL
 
     init(directory: URL? = nil) {
         let base = directory
             ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
         url = base.appendingPathComponent("ActiveSession.json")
+        resumableURL = base.appendingPathComponent("ResumableSession.json")
+    }
+
+    /// Notes when the app left (or nil when it returned) without touching the rest.
+    func markAway(_ date: Date?) {
+        guard var snapshot = load() else { return }
+        snapshot.awaySince = date
+        save(snapshot)
+    }
+
+    @discardableResult
+    func saveResumable(_ session: ResumableSession) -> Bool {
+        guard let data = try? JSONEncoder().encode(session) else { return false }
+        do { try data.write(to: resumableURL, options: .atomic); return true } catch { return false }
+    }
+
+    func loadResumable() -> ResumableSession? {
+        guard let data = try? Data(contentsOf: resumableURL) else { return nil }
+        guard let session = try? JSONDecoder().decode(ResumableSession.self, from: data) else {
+            clearResumable()
+            return nil
+        }
+        return session
+    }
+
+    func clearResumable() {
+        try? FileManager.default.removeItem(at: resumableURL)
     }
 
     func save(_ snapshot: ActiveSessionSnapshot) {

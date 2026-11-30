@@ -170,7 +170,13 @@ struct GamePlaybackView: View {
             sessionHeader
         } else {
             HStack {
-                Spacer()
+                if let offer = gameViewModel.awayEndedOffer, timerViewModel.state == .notStarted {
+                    AwayEndedCard(title: offer.title, place: offer.place,
+                                  onResume: { gameViewModel.resumeAwayEndedSession() },
+                                  onDismiss: { gameViewModel.dismissAwayEndedOffer() })
+                } else {
+                    Spacer()
+                }
                 GlassIconButton(systemImage: Theme.Symbol.settings, label: Theme.Label.settings, size: 36) {
                     showSettings = true
                 }

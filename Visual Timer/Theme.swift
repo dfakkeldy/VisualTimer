@@ -599,6 +599,28 @@ extension Theme {
     }
 }
 
+// Copy for sessions that end while the app is away (iPhone and iPad).
+extension Theme {
+    enum AwayEnd {
+        static let settingsHeader = "Sessions"
+        static let settingLabel = "End after time away"
+        static let settingFooter = "When Turn Timer has been in the background this long, and no step is still counting down, the session ends and goes to History. You can resume it from the timer screen."
+        static func choice(minutes: Int) -> String {
+            switch minutes {
+            case 0: return "Off"
+            case 60: return "1 hour"
+            default: return "\(minutes) min"
+            }
+        }
+        static func ended(_ title: String) -> String { "\(title) ended" }
+        static func stoppedAt(_ place: String) -> String { "You were away · stopped at \(place)" }
+        static let resume = "Resume"
+        static let resumeSymbol = "play.fill"
+        static let dismiss = "Dismiss"
+        static let dismissSymbol = "xmark"
+    }
+}
+
 // Shared live-session copy for phone and companion.
 extension Theme {
     enum LiveRoutine {
