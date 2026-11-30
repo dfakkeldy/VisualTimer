@@ -350,10 +350,11 @@ final class LiveRoutineController {
         return frozenRemoteDate ?? journal.current?.anchor ?? now
     }
 
-    func activate() { transport.activate(); transport.replayLiveContext(); tick(); publish(); handshake() }
+    func activate() { transport.activate(); transport.replayLiveContext(); commitHistoryIfNeeded(); tick(); publish(); handshake() }
 
     func start(_ plan: GameSequence) {
         guard storageHealthy, journal.current?.terminal != false else { changed?(); return }
+        commitHistoryIfNeeded()
         if let old = journal.current { journal.retired.insert(old.id) }
         journal.resumable = nil
         journal.current = try? LiveRoutineSession(plan: plan, authority: journal.device, now: now)
@@ -363,6 +364,8 @@ final class LiveRoutineController {
 
     func dismiss() {
         guard journal.current?.terminal == true else { return }
+        // Last chance for a History write that failed when the session ended.
+        commitHistoryIfNeeded()
         if let state = journal.current { journal.retired.insert(state.id) }
         journal.current = nil; journal.joinedSession = nil; commit()
     }
@@ -492,9 +495,7 @@ final class LiveRoutineController {
         let command = try? JSONDecoder().decode(LiveRoutineCommand.self, from: data)
         // A command for the current step is someone using the routine. Stale
         // or repeated commands don't count.
-        if journal.awaySince != nil, let command, let current = journal.current, !current.terminal,
-           command.session == current.id, command.revision == current.revision,
-           command.occurrence == current.occurrence, !current.processed.contains(command.id) {
+        if journal.awaySince != nil, let command, var probe = journal.current, probe.apply(command, at: now) {
             journal.awaySince = now
         }
         tick()

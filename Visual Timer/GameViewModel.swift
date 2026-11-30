@@ -574,15 +574,17 @@ final class GameViewModel: ObservableObject {
         currentRound = round
         gamePhase = .playing
         let savedAt = snapshot.savedAt ?? snapshot.gameStartDate
-        // Restoring from disk means the app was closed: away since it left.
-        awaySince = snapshot.awaySince ?? savedAt
+        // Only a recorded trip to the background counts as time away; a new
+        // iPad window opening beside a session in use must not end it.
+        awaySince = snapshot.awaySince
         let isStale = now.timeIntervalSince(savedAt) > Self.staleSessionAge
-        staleSessionEnd = isStale ? savedAt : nil
-        var progress = snapshot.timerProgress
-        var state = snapshot.timerState.timerState
         // With auto-end on, a running step is left for it to judge by when
         // the step ran out, instead of pausing it where it was saved.
-        if isStale && state == .running && autoEnd().timeout == nil {
+        let leftRunning = isStale && snapshot.timerState == .running && autoEnd().timeout != nil
+        staleSessionEnd = isStale && !leftRunning ? savedAt : nil
+        var progress = snapshot.timerProgress
+        var state = snapshot.timerState.timerState
+        if isStale && state == .running && !leftRunning {
             progress = progress.paused(at: savedAt)
             state = .paused
             sessionEvents.append(.paused(timestamp: savedAt))
@@ -641,13 +643,14 @@ final class GameViewModel: ObservableObject {
         let idle = SessionAutoEnd.idleSince(awaySince: quiet, stepRunsOutAt: runsOutAt)
         guard now.timeIntervalSince(idle) >= timeout else { return false }
 
+        var events = sessionEvents
         var resumeAt = (index: currentRoundIndex, overall: currentOverallRound)
         var timerDuration = timerViewModel.totalDuration
         var progress = timerViewModel.visualProgress.paused(at: idle)
         var timerState = ActiveSessionSnapshot.TimerStateValue(state == .paused ? .paused : .notStarted)
         if let following, runsOutAt != nil {
             // The step ran out: it finished then, and the next one waits.
-            sessionEvents.append(.roundFinished(playerName: round.name, timestamp: idle))
+            events.append(.roundFinished(playerName: round.name, timestamp: idle))
             resumeAt = following
             timerDuration = rounds[following.index].durationSeconds
             progress = TimerVisualProgress(totalDuration: timerDuration)
@@ -660,19 +663,27 @@ final class GameViewModel: ObservableObject {
             currentRoundIndex: resumeAt.index,
             currentOverallRound: resumeAt.overall,
             totalRoundCount: totalRoundCount,
-            sessionEvents: sessionEvents,
+            sessionEvents: events,
             gameStartDate: gameStartDate,
             timerTotalDuration: timerDuration,
             timerProgress: progress,
             timerState: timerState,
             savedAt: idle
         )
+        // Keep the session if its resumable copy can't be written (a full
+        // disk): nothing is cleared until it is safe.
+        if let sessionStore, !sessionStore.saveResumable(ResumableSession(snapshot: snapshot, historyID: nil)) {
+            return false
+        }
+        sessionEvents = events
         self.awaySince = nil
         staleSessionEnd = idle
         resumeNote = nil
         lastRecordID = nil
         resetSession(clearState: true, saveRecord: true)
-        sessionStore?.saveResumable(ResumableSession(snapshot: snapshot, historyID: lastRecordID))
+        if let lastRecordID {
+            sessionStore?.saveResumable(ResumableSession(snapshot: snapshot, historyID: lastRecordID))
+        }
         updateAwayEndedOffer()
         return true
     }
@@ -896,9 +907,10 @@ struct ActiveSessionStore {
         save(snapshot)
     }
 
-    func saveResumable(_ session: ResumableSession) {
-        guard let data = try? JSONEncoder().encode(session) else { return }
-        try? data.write(to: resumableURL, options: .atomic)
+    @discardableResult
+    func saveResumable(_ session: ResumableSession) -> Bool {
+        guard let data = try? JSONEncoder().encode(session) else { return false }
+        do { try data.write(to: resumableURL, options: .atomic); return true } catch { return false }
     }
 
     func loadResumable() -> ResumableSession? {

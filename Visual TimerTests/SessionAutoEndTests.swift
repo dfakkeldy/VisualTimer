@@ -360,6 +360,41 @@ final class SessionAutoEndTests: XCTestCase {
         XCTAssertEqual(history.loadAll().count, 1)
     }
 
+    func testNewWindowBesideASessionInUseDoesNotEndIt() {
+        let store = ActiveSessionStore(directory: directory())
+        let history = HistoryStore(documentsDirectory: directory())
+        let first = saved(store: store, history: history)
+        startPaused(first)
+
+        // A second iPad window restores the same session while the app is active.
+        let second = saved(store: store, history: history)
+        XCTAssertTrue(second.model.restoreSavedSession(now: Date().addingTimeInterval(11 * minute)))
+        XCTAssertFalse(second.model.endSessionIfAway(now: Date().addingTimeInterval(11 * minute)))
+        XCTAssertNotNil(store.load())
+        XCTAssertTrue(history.loadAll().isEmpty)
+    }
+
+    func testOvernightFinalStepCompletesInOrder() throws {
+        let store = ActiveSessionStore(directory: directory())
+        let history = HistoryStore(documentsDirectory: directory())
+        let first = saved(store: store, history: history)
+        first.model.loadGame(plan([60]))
+        first.model.startGame()
+        first.model.appWentAway(now: Date())
+
+        let relaunch = saved(store: store, history: history)
+        let tomorrow = Date().addingTimeInterval(20 * 60 * minute)
+        XCTAssertTrue(relaunch.model.restoreSavedSession(now: tomorrow))
+        XCTAssertFalse(relaunch.model.endSessionIfAway(now: tomorrow), "A running last step completes instead")
+        XCTAssertEqual(relaunch.model.timerViewModel.state, .running)
+        relaunch.model.timerViewModel.onFinish = { relaunch.model.handleTimerFinished() }
+        relaunch.model.timerViewModel.refreshCountdown(at: Date().addingTimeInterval(2 * minute))
+
+        XCTAssertEqual(relaunch.model.gamePhase, .gameOver)
+        let events = try XCTUnwrap(history.loadAll().first).session.events
+        XCTAssertEqual(events.map(\.timestamp), events.map(\.timestamp).sorted())
+    }
+
     func testAutoEndChoiceDefaultsToTenMinutes() throws {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString))
         XCTAssertEqual(SessionAutoEnd.saved(in: defaults).timeout, 10 * minute)
