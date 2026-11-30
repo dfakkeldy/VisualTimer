@@ -135,13 +135,18 @@ struct MainTabView: View {
         .onOpenURL(perform: handleOpenURL)
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
-                gameViewModel.appReturned()
                 gameViewModel.live?.activate()
                 timerViewModel.refreshCountdown()
                 WatchTemplateConnectivity.shared.retryLatestSnapshot()
-            } else if phase == .background {
-                gameViewModel.appWentAway()
             }
+        }
+        // App-wide, not per window: on iPad the app is away only when every
+        // window is. Foreground arrives before the scene turns active.
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in
+            gameViewModel.appWentAway()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
+            gameViewModel.appReturned()
         }
         .task {
             // On screen means in use, also on a launch that skips the phase change.

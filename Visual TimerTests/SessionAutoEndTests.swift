@@ -41,6 +41,7 @@ final class SessionAutoEndTests: XCTestCase {
 
     // MARK: Live sessions (every iPhone)
 
+    @MainActor
     private struct Live {
         let model: GameViewModel
         let history: HistoryStore
@@ -49,7 +50,7 @@ final class SessionAutoEndTests: XCTestCase {
         var now: Date { model.live!.now }
     }
 
-    private func live(minutes: Int = 10, durations: [Int] = [60, 120]) -> Live {
+    private func live(minutes: Int = 10, durations: [Int] = [60, 120], game: GameSequence? = nil) -> Live {
         var continuous: TimeInterval = 100
         let wall = Date(timeIntervalSince1970: 1_000_000)
         let clock = RoutineClock(boot: { "" }, wall: { wall }, continuous: { continuous })
@@ -58,7 +59,7 @@ final class SessionAutoEndTests: XCTestCase {
         model.autoEnd = { SessionAutoEnd(minutes: minutes) }
         let transport = AwayTestTransport()
         model.enableLiveSync(directory: directory(), transport: transport, clock: clock)
-        model.loadGame(plan(durations))
+        model.loadGame(game ?? plan(durations))
         return Live(model: model, history: history, transport: transport, advance: { continuous += $0 })
     }
 
@@ -147,20 +148,64 @@ final class SessionAutoEndTests: XCTestCase {
         XCTAssertEqual(records.first?.playedAt.timeIntervalSince1970 ?? 0, started.timeIntervalSince1970, accuracy: 0.001)
     }
 
+    /// One running step, then one that waits for a tap, so only the away
+    /// time (not a countdown) decides whether the session ends.
+    private func waitingSecondStep() -> GameSequence {
+        GameSequence(title: "Morning", rounds: [
+            Round(name: "One", durationSeconds: 30 * 60, orderIndex: 0, countsAsPlayer: false),
+            Round(name: "Two", durationSeconds: 60, startPaused: true, orderIndex: 1, countsAsPlayer: false),
+        ])
+    }
+
+    private func send(_ action: LiveRoutineCommand.Action, to session: Live, stale: Bool = false) throws {
+        let state = try XCTUnwrap(session.model.live?.journal.current)
+        let command = LiveRoutineCommand(session: state.id, revision: stale ? state.revision - 1 : state.revision,
+                                         occurrence: state.occurrence, action: action)
+        session.transport.receiveCommand?(try JSONEncoder().encode(command)) { _ in }
+    }
+
     func testLiveCommandFromTheWatchWhileAwayCountsAsUse() throws {
-        let session = live(durations: [30 * 60, 30 * 60])
+        let session = live(game: waitingSecondStep())
         session.model.toggleLiveRoutine()
         session.model.appWentAway()
         session.advance(9 * minute)
-        let state = try XCTUnwrap(session.model.live?.journal.current)
-        let command = LiveRoutineCommand(session: state.id, revision: state.revision, occurrence: state.occurrence, action: .next)
-        session.transport.receiveCommand?(try JSONEncoder().encode(command)) { _ in }
+        try send(.next, to: session)
+        XCTAssertEqual(session.model.live?.journal.current?.phase, .waiting)
         session.advance(3 * minute)
         session.model.appReturned()
         session.model.live?.tick()
 
-        XCTAssertEqual(session.model.gamePhase, .playing)
+        XCTAssertEqual(session.model.gamePhase, .playing, "12 min since leaving, but only 3 since the Watch was used")
         XCTAssertEqual(session.model.currentRound?.name, "Two")
+    }
+
+    func testLiveStaleCommandDoesNotCountAsUse() throws {
+        let session = live(game: waitingSecondStep())
+        session.model.toggleLiveRoutine()
+        session.model.appWentAway()
+        session.advance(9 * minute)
+        try send(.resume, to: session, stale: true)
+        session.advance(2 * minute)
+        session.model.appReturned()
+
+        XCTAssertEqual(session.model.gamePhase, .idle)
+    }
+
+    func testLiveTickJustAfterLeavingNeverEndsBeforeItsLastEvent() throws {
+        let session = live(game: GameSequence(title: "Morning", rounds: [
+            Round(name: "One", durationSeconds: 60, orderIndex: 0, countsAsPlayer: false),
+            Round(name: "Two", durationSeconds: 60, startPaused: true, orderIndex: 1, countsAsPlayer: false),
+        ]))
+        session.advance(59)
+        session.model.appWentAway()
+        session.advance(2)
+        session.model.live?.tick()
+        XCTAssertEqual(session.model.currentRound?.name, "Two", "A background tick moved on to the waiting step")
+        session.advance(11 * minute)
+        session.model.appReturned()
+
+        let events = try XCTUnwrap(session.history.loadAll().first).session.events
+        XCTAssertEqual(events.map(\.timestamp), events.map(\.timestamp).sorted(), "Ended no earlier than its last event")
     }
 
     func testLiveOffNeverEnds() {

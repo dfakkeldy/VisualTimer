@@ -580,7 +580,9 @@ final class GameViewModel: ObservableObject {
         staleSessionEnd = isStale ? savedAt : nil
         var progress = snapshot.timerProgress
         var state = snapshot.timerState.timerState
-        if isStale && state == .running {
+        // With auto-end on, a running step is left for it to judge by when
+        // the step ran out, instead of pausing it where it was saved.
+        if isStale && state == .running && autoEnd().timeout == nil {
             progress = progress.paused(at: savedAt)
             state = .paused
             sessionEvents.append(.paused(timestamp: savedAt))
@@ -634,7 +636,9 @@ final class GameViewModel: ObservableObject {
             : (currentOverallRound < totalRoundCount ? (0, currentOverallRound + 1) : nil)
         // A running last step completes the routine instead.
         if runsOutAt != nil && following == nil { return false }
-        let idle = SessionAutoEnd.idleSince(awaySince: awaySince, stepRunsOutAt: runsOutAt)
+        // Never before the last thing recorded since the app was left.
+        let quiet = max(awaySince, sessionEvents.last?.timestamp ?? awaySince)
+        let idle = SessionAutoEnd.idleSince(awaySince: quiet, stepRunsOutAt: runsOutAt)
         guard now.timeIntervalSince(idle) >= timeout else { return false }
 
         var resumeAt = (index: currentRoundIndex, overall: currentOverallRound)
@@ -684,8 +688,9 @@ final class GameViewModel: ObservableObject {
             projectLive()
         } else if let sessionStore, let parked = sessionStore.loadResumable() {
             sessionStore.save(parked.snapshot)
-            sessionStore.clearResumable()
+            // The offer is kept until the session is really back.
             guard restoreSavedSession() else { updateAwayEndedOffer(); return }
+            sessionStore.clearResumable()
             if let id = parked.historyID { removeHistoryRecord(id) }
             awaySince = nil
             staleSessionEnd = nil
@@ -707,7 +712,7 @@ final class GameViewModel: ObservableObject {
 
     /// Shows the resume offer for whichever session ended while away.
     func updateAwayEndedOffer() {
-        if let ended = live?.journal.resumable {
+        if let ended = live?.journal.resumable, ended.valid() {
             let rounds = ended.plan.activeRounds
             var index = ended.step
             if ended.elapsedBeforeRun >= TimeInterval(ended.round.durationSeconds) {

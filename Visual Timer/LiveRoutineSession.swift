@@ -120,8 +120,11 @@ struct LiveRoutineSession: Codable {
     /// When the session went quiet: when the app was left, or later, when the
     /// step still counting down at that moment ran out.
     func idleSince(awaySince: Date) -> Date {
-        guard phase == .running, let anchor else { return awaySince }
-        return max(awaySince, anchor.addingTimeInterval(TimeInterval(round.durationSeconds) - elapsedBeforeRun))
+        // Never before the last thing recorded, such as a step a background
+        // tick started after the app was left.
+        let quiet = max(awaySince, events.last?.timestamp ?? awaySince)
+        guard phase == .running, let anchor else { return quiet }
+        return max(quiet, anchor.addingTimeInterval(TimeInterval(round.durationSeconds) - elapsedBeforeRun))
     }
 
     /// The moment to end at, if the session was left alone for `timeout`.
@@ -315,6 +318,8 @@ final class LiveRoutineController {
         let identity = (try? String(contentsOf: identityURL, encoding: .utf8)).flatMap(UUID.init(uuidString:)) ?? decoded?.device ?? UUID()
         try? identity.uuidString.write(to: identityURL, atomically: true, encoding: .utf8)
         var loaded = decoded ?? LiveRoutineJournal(device: identity)
+        // A damaged resume offer is dropped on its own; it never blocks the journal.
+        if loaded.resumable?.valid() == false { loaded.resumable = nil }
         if (decoded == nil && FileManager.default.fileExists(atPath: url.path)) || loaded.current?.valid() == false || loaded.conflict?.valid() == false {
             try? FileManager.default.moveItem(at: url, to: url.appendingPathExtension(UUID().uuidString + ".invalid"))
             loaded.current = nil; loaded.conflict = nil
@@ -411,7 +416,9 @@ final class LiveRoutineController {
         journal.resumable = state
         commit()
         guard journal.current?.terminal == true else { return false }
-        endedAway?()
+        // Leave the ended session on screen until History has it, so a failed
+        // write is retried rather than dismissed.
+        if journal.historyCommitted.contains(state.id) { endedAway?() }
         return true
     }
 
@@ -483,8 +490,13 @@ final class LiveRoutineController {
 
     private func command(_ data: Data, reply: @escaping (Data) -> Void) {
         let command = try? JSONDecoder().decode(LiveRoutineCommand.self, from: data)
-        // A command from the other device is someone using the routine.
-        if command != nil, journal.awaySince != nil { journal.awaySince = now }
+        // A command for the current step is someone using the routine. Stale
+        // or repeated commands don't count.
+        if journal.awaySince != nil, let command, let current = journal.current, !current.terminal,
+           command.session == current.id, command.revision == current.revision,
+           command.occurrence == current.occurrence, !current.processed.contains(command.id) {
+            journal.awaySince = now
+        }
         tick()
         let result = command.map { apply($0) }
         reply(encoded(ack: command?.id, result: result, compact: true) ?? Data())
