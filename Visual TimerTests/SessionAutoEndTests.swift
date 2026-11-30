@@ -374,6 +374,36 @@ final class SessionAutoEndTests: XCTestCase {
         XCTAssertTrue(history.loadAll().isEmpty)
     }
 
+    func testTwoWindowsOnOneSessionWriteOneRecord() {
+        let store = ActiveSessionStore(directory: directory())
+        let history = HistoryStore(documentsDirectory: directory())
+        let first = saved(store: store, history: history)
+        startPaused(first)
+        let second = saved(store: store, history: history)
+        XCTAssertTrue(second.model.restoreSavedSession())
+
+        let left = Date()
+        first.model.appWentAway(now: left)
+        second.model.appWentAway(now: left)
+        first.model.appReturned(now: left.addingTimeInterval(11 * minute))
+        second.model.appReturned(now: left.addingTimeInterval(11 * minute))
+
+        XCTAssertEqual(first.model.gamePhase, .idle)
+        XCTAssertEqual(second.model.gamePhase, .idle)
+        XCTAssertEqual(history.loadAll().count, 1)
+        XCTAssertNotNil(second.model.awayEndedOffer)
+    }
+
+    func testStepChangeWhileAwayKeepsTheAwayTime() {
+        let session = saved()
+        session.model.loadGame(plan([60, 120, 300]))
+        session.model.startGame()
+        let left = Date()
+        session.model.appWentAway(now: left)
+        session.model.skipCurrentRound()
+        XCTAssertEqual(session.model.sessionStore?.load()?.awaySince, left)
+    }
+
     func testOvernightFinalStepCompletesInOrder() throws {
         let store = ActiveSessionStore(directory: directory())
         let history = HistoryStore(documentsDirectory: directory())

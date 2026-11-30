@@ -544,7 +544,9 @@ final class GameViewModel: ObservableObject {
             timerTotalDuration: timerViewModel.totalDuration,
             timerProgress: timerViewModel.visualProgress,
             timerState: ActiveSessionSnapshot.TimerStateValue(timerViewModel.state),
-            savedAt: Date()
+            savedAt: Date(),
+            // A step change while in the background keeps the time away.
+            awaySince: awaySince
         ))
     }
 
@@ -581,6 +583,7 @@ final class GameViewModel: ObservableObject {
         // With auto-end on, a running step is left for it to judge by when
         // the step ran out, instead of pausing it where it was saved.
         let leftRunning = isStale && snapshot.timerState == .running && autoEnd().timeout != nil
+            && snapshot.awaySince != nil
         staleSessionEnd = isStale && !leftRunning ? savedAt : nil
         var progress = snapshot.timerProgress
         var state = snapshot.timerState.timerState
@@ -670,6 +673,14 @@ final class GameViewModel: ObservableObject {
             timerState: timerState,
             savedAt: idle
         )
+        // Another iPad window over the same files already ended this session:
+        // leave it to that one, so History gets a single record.
+        if let parked = sessionStore?.loadResumable(), parked.snapshot.gameStartDate == gameStartDate {
+            self.awaySince = nil
+            resetSession(clearState: true, saveRecord: false)
+            updateAwayEndedOffer()
+            return true
+        }
         // Keep the session if its resumable copy can't be written (a full
         // disk): nothing is cleared until it is safe.
         if let sessionStore, !sessionStore.saveResumable(ResumableSession(snapshot: snapshot, historyID: nil)) {

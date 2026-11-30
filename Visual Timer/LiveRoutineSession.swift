@@ -356,7 +356,8 @@ final class LiveRoutineController {
         guard storageHealthy, journal.current?.terminal != false else { changed?(); return }
         commitHistoryIfNeeded()
         if let old = journal.current { journal.retired.insert(old.id) }
-        journal.resumable = nil
+        // A resumable session History never received is kept, not dropped.
+        if let ended = journal.resumable, journal.historyCommitted.contains(ended.id) { journal.resumable = nil }
         journal.current = try? LiveRoutineSession(plan: plan, authority: journal.device, now: now)
         journal.joinedSession = journal.current?.id
         note = nil; commit()
