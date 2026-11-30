@@ -1,6 +1,7 @@
 import SwiftUI
 
-/// Settings: the end sound, Turn Timer Pro, and iCloud sync once it applies.
+/// Settings: the end sound, alerts, when sessions end on their own, Turn
+/// Timer Pro, and iCloud sync once it applies.
 struct SettingsView: View {
 
     @ObservedObject var soundManager: SoundManager
@@ -9,6 +10,7 @@ struct SettingsView: View {
     @ObservedObject var historySync: HistoryCloudSyncEngine
     @Environment(\.dismiss) private var dismiss
     @AppStorage(TimerAlertScheduler.enabledKey) private var alertsEnabled = false
+    @AppStorage(SessionAutoEnd.minutesKey) private var autoEndMinutes = SessionAutoEnd.defaultMinutes
     @State private var alertsDenied = false
 
     var body: some View {
@@ -66,6 +68,20 @@ struct SettingsView: View {
                     Text(alertsDenied
                          ? "Notifications are off for Turn Timer. You can turn them on in the Settings app."
                          : "A notification when a timer or round ends while Turn Timer isn't on screen.")
+                }
+
+                Section {
+                    Picker(Theme.AwayEnd.settingLabel, selection: $autoEndMinutes) {
+                        ForEach(SessionAutoEnd.choices, id: \.self) { minutes in
+                            Text(Theme.AwayEnd.choice(minutes: minutes)).tag(minutes)
+                        }
+                    }
+                    .accessibilityIdentifier("settings.auto-end")
+                    .listRowBackground(Theme.ColorValue.surface)
+                } header: {
+                    header(Theme.AwayEnd.settingsHeader)
+                } footer: {
+                    Text(Theme.AwayEnd.settingFooter)
                 }
 
                 Section {

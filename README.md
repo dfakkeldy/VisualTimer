@@ -64,6 +64,11 @@ Useful docs:
   routines as well as turns. End is visible during a session and confirms
   before saving the partial record. A playing session is restored after an
   app close; after four hours it comes back paused where it was saved.
+- **Forgotten sessions end on their own** - After 10 minutes with Turn Timer
+  in the background (Settings: Off, 5, 10, 15, 30 minutes or 1 hour), a
+  session ends and goes to History, timed to when it went quiet. A step still
+  counting down keeps it going until that step runs out. The timer screen
+  offers Resume, which continues the same session as one History record.
 - **History** - Review completed timer sessions, with recent sessions free and
   full local history, export, and iCloud sync available with Pro. Session
   detail is a proportional vertical timeline: one coloured block per turn,

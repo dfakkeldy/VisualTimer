@@ -49,9 +49,15 @@ struct MainTabView: View {
                 historyViewModel?.recordSaved(record)
             }
         )
+        gameViewModel.autoEnd = { SessionAutoEnd.saved() }
+        gameViewModel.onHistoryRecordDeleted = { [weak historyViewModel] id in
+            historyViewModel?.deleteRecord(id: id)
+        }
         gameViewModel.sessionStore = ActiveSessionStore(directory: documentsDirectory)
         quickTimerStore = QuickTimerStore(directory: documentsDirectory)
         _ = gameViewModel.restoreSavedSession()
+        // Before the timer ticks: a session left alone ends at the time it went quiet.
+        gameViewModel.endSessionIfAway()
 #if DEBUG
         if DesignCouncilFixture.current == nil {
             gameViewModel.enableLiveSync(directory: documentsDirectory)
@@ -59,6 +65,7 @@ struct MainTabView: View {
 #else
         gameViewModel.enableLiveSync(directory: documentsDirectory)
 #endif
+        gameViewModel.updateAwayEndedOffer()
         _gameViewModel = StateObject(wrappedValue: gameViewModel)
         _gameEditorViewModel = StateObject(wrappedValue: GameEditorViewModel(templateLibrary: templateLibrary, draftDirectory: documentsDirectory))
         _historyViewModel = StateObject(wrappedValue: historyViewModel)
@@ -128,12 +135,17 @@ struct MainTabView: View {
         .onOpenURL(perform: handleOpenURL)
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
+                gameViewModel.appReturned()
                 gameViewModel.live?.activate()
                 timerViewModel.refreshCountdown()
                 WatchTemplateConnectivity.shared.retryLatestSnapshot()
+            } else if phase == .background {
+                gameViewModel.appWentAway()
             }
         }
         .task {
+            // On screen means in use, also on a launch that skips the phase change.
+            gameViewModel.appReturned()
             WatchTemplateConnectivity.shared.activate()
             gameEditorViewModel.refreshSavedTemplates()
             if gameViewModel.restoreSavedSession() {

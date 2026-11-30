@@ -93,6 +93,7 @@ Support (tests may inject another directory):
 | File | Owner | Restored when |
 |---|---|---|
 | `ActiveSession.json` | `ActiveSessionStore` / `GameViewModel` | A playing session after an app close. Snapshots older than four hours come back paused at the saved round. Malformed files are discarded. |
+| `ResumableSession.json` | `ActiveSessionStore` / `GameViewModel` | A saved session that ended because the app was away, with the id of the History record its ending wrote, until it is resumed, dismissed or replaced by a new routine. |
 | `QuickTimer.json` | `QuickTimerStore` | A running or paused quick timer. Snapshots older than four hours, or malformed files, are discarded. |
 | `TemplateDraft.json` | `GameEditorViewModel` | Unsaved editor edits and clean sources not yet saved as templates, including current/clean snapshots, starter identity, `stopwatchTemplateID`, `savedTemplateID` and `pendingStopwatchApplication`. Malformed drafts are discarded. |
 | `StopwatchRecordings/<id>.json` | `StopwatchRecordingStore` | Explicitly saved stopwatch recordings (schema v1), device-only and never CloudKit. Malformed/unreadable files are kept for recovery while valid neighbours load. |
@@ -100,6 +101,35 @@ Support (tests may inject another directory):
 These files stay on the device. They are not CloudKit records and are not
 widget snapshots. Live Watch routine playback is restored through `LiveRoutine.json`; see the live
 routine synchronization section. Watch quick-timer recovery remains separate.
+
+### Ending sessions left alone
+
+On iPhone and iPad a session ends on its own when the app has been in the
+background for the auto-end time (Settings, default 10 minutes, Off available).
+`SessionAutoEnd.idleSince` sets when the session went quiet: the moment the app
+left the foreground, or later, when the step still counting down at that moment
+ran out. A running step therefore keeps its session until it runs out, and a
+running last step completes the routine as before. The session ends at that
+quiet moment, not when the app returns, so History shows its real length; a step
+that ran out records `roundFinished` then, and nothing new starts after it.
+
+The check runs before anything can advance the session: in
+`LiveRoutineController.tick()` ahead of `reconcile` (live routines), and in
+`GameViewModel.handleTimerFinished`, at launch after `restoreSavedSession`, and in
+`appReturned` (saved sessions). Only the owning device ends a live routine; a
+command from the other device counts as use, and a tap on this device clears the
+away time. The Watch does not track time away, so routines it owns are not ended
+by this rule. The away time is persisted (`LiveRoutineJournal.awaySince`,
+`ActiveSessionSnapshot.awaySince`) so a relaunch judges it the same way.
+
+The ended session reaches History at once and stays resumable
+(`LiveRoutineJournal.resumable` or `ResumableSession.json`). The timer screen
+offers Resume and Dismiss while idle. Resume removes the early History record
+(and its CloudKit copy through `HistoryViewModel.deleteRecord`) and continues at
+the same place, not running: a live routine as a new `LiveRoutineSession`
+(ended ids are retired) that keeps the earlier events and start time, a saved
+session through the normal restore path. A step that had run out resumes at the
+next step. Ending it later writes one History record for the whole session.
 
 The private CloudKit container is `iCloud.Dan.Visual-Timer`:
 
