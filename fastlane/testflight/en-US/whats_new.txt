@@ -3,7 +3,9 @@ Turn Timer 1.1 candidate testing. This text does not confirm external distributi
 Please test:
 - Quick visual timer start, pause, resume, reset, and finish sound behavior.
 - Drag the idle quick timer's rim to set duration.
-- Close the app during a playing session or a started quick timer; reopen and confirm it restores (stale after ~4 hours).
+- Close the app during a started quick timer; reopen and confirm it restores (stale after ~4 hours).
+- Close the app during a playing session and reopen before the auto-end time; confirm it restores. With End after time away set to Off, a session left more than ~4 hours comes back paused.
+- Settings → Sessions → "End after time away" (default 10 min; Off, 5, 15, 30, 60 min also available): background a session with no step counting down past that time; reopen and confirm the idle timer shows "<title> ended · You were away · stopped at <step>" with Resume and ✕. Resume continues at the same place, not running, and removes the early History record. A step that had run out resumes at the next step. A step still counting down should keep the session going until it runs out. Off leaves the session until you return. Watch-started routines are not auto-ended.
 - Opt-in completion alert: Alerts capsule beside Start, and the Settings switch; denied permission should offer iOS Settings.
 - Visible End during a session, with confirmation that the partial session is saved.
 - Starter templates and custom saved template creation/editing; unsaved editor edits after an app close.
