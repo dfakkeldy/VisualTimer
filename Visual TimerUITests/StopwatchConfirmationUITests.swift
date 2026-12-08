@@ -47,9 +47,13 @@ final class StopwatchConfirmationUITests: XCTestCase {
         app.buttons["Plan a new routine"].tap()
         let routineTitle = app.textFields["Routine name"]
         XCTAssertTrue(routineTitle.waitForExistence(timeout: 5))
+        let plannedTitle = try XCTUnwrap(routineTitle.value as? String) + " learned"
         routineTitle.tap()
-        routineTitle.typeText(" learned\n")
-        let plannedTitle = try XCTUnwrap(routineTitle.value as? String)
+        routineTitle.typeText(" learned")
+        let completeTitle = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", plannedTitle),
+                                                       object: routineTitle)
+        XCTAssertEqual(XCTWaiter.wait(for: [completeTitle], timeout: 5), .completed)
+        routineTitle.typeText("\n")
         XCTAssertNotEqual(plannedTitle, priorTitle)
         let step = app.textFields["Step 1 name"]
         step.tap()
@@ -68,16 +72,23 @@ final class StopwatchConfirmationUITests: XCTestCase {
         let apply = app.buttons["stopwatch.apply"]
         reveal(apply, in: app)
         apply.tap()
-        XCTAssertTrue(app.staticTexts["Replace your unsaved template edits?"].waitForExistence(timeout: 3))
+        let replacePrompt = app.staticTexts["Replace your unsaved template edits?"]
+        XCTAssertTrue(replacePrompt.waitForExistence(timeout: 3))
         cancelConfirmation(in: app, label: "Cancel")
+        XCTAssertTrue(replacePrompt.waitForNonExistence(timeout: 5))
         XCTAssertTrue(apply.waitForExistence(timeout: 3))
         XCTAssertTrue(app.staticTexts["Not saved yet"].exists, "Cancel must not save or apply the recording")
 
         // Safe sheet dismissal lets us inspect the actual editor after Cancel,
         // then return to the same unsaved review and confirm the second attempt.
-        let sheetHeader = app.navigationBars["Routine stopwatch"].coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        let sheet = app.navigationBars["Routine stopwatch"]
+        let sheetHeader = sheet.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.1))
         let bottom = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.95))
-        sheetHeader.press(forDuration: 0.1, thenDragTo: bottom)
+        for _ in 0..<2 where sheet.exists {
+            sheetHeader.press(forDuration: 0.05, thenDragTo: bottom, withVelocity: .fast, thenHoldForDuration: 0)
+            if sheet.waitForNonExistence(timeout: 3) { break }
+        }
+        XCTAssertFalse(sheet.exists, "The stopwatch sheet must dismiss before checking the editor")
         XCTAssertTrue(app.navigationBars["Templates"].waitForExistence(timeout: 5))
         reveal(editorTitle, in: app, scrollingUp: false)
         XCTAssertEqual(editorTitle.value as? String, priorTitle)
@@ -91,6 +102,7 @@ final class StopwatchConfirmationUITests: XCTestCase {
         let confirm = app.buttons.matching(NSPredicate(format: "label == %@ AND identifier != %@", "Apply as new template", "stopwatch.apply")).firstMatch
         XCTAssertTrue(confirm.waitForExistence(timeout: 3))
         confirm.tap()
+        XCTAssertTrue(sheet.waitForNonExistence(timeout: 5))
         XCTAssertTrue(app.navigationBars["Templates"].waitForExistence(timeout: 5))
         reveal(editorTitle, in: app, scrollingUp: false)
         XCTAssertEqual(editorTitle.value as? String, plannedTitle)
