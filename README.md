@@ -10,9 +10,8 @@ starter templates for common timed sessions.
 stopwatch measurements, history timelines and totals, live paired iPhone/Watch
 routine control, iPhone alerts and recovery, and updated timer/editor controls.
 See the [v1.1 submission handoff](docs/app-store/v1.1-preparation.md) for the
-release comparison, screenshots, tests and remaining checks. This is not a
-claim that 1.1 is available on the App Store. Source version settings remain
-1.0 pending an authorized release version change.
+release comparison, screenshots, tests and remaining checks. The source now targets version 1.1. The App Store listing below records the
+last verified public release.
 
 Documentation audited 2026-11-08. The [browser timer](https://dfakkeldy.github.io/VisualTimer/app/)
 is live and installable. Turn Timer **1.0** is live on the

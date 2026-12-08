@@ -48,7 +48,7 @@ Watch target, the Embed Watch Content phase copies it, and the Watch app uses
 `Dan.Visual-Timer.watchkitapp` with `WKWatchOnly=NO` and
 `WKCompanionAppBundleIdentifier=Dan.Visual-Timer`. Signed TestFlight 1.0 (75)
 and 1.0 (76) used that matching Watch App Store profile. Physical paired-Watch
-hardware acceptance is still unverified. Marketing version is `1.0`; source
+hardware acceptance is still unverified. Source marketing version is `1.1`; source
 build `1` is replaced by Fastlane's next TestFlight number. CI pins Xcode 26.6.
 The project build setting is not the uploaded build number.
 

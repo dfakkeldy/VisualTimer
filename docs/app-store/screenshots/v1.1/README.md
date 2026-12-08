@@ -17,7 +17,6 @@ The iPad stopwatch is a native sheet over the dimmed editor; background content
 is naturally obscured by the sheet. No debug overlays or account data appear.
 
 The [manifest](manifest.json) records dimensions, hashes, source and tooling.
-The source app still reports 1.0 (1); 1.1 is the intended release, not the
-captured binary's marketing version. Match these screens to the final candidate
-before uploading. No upload or submission occurred. See the
+The captured app reported 1.0 (1). The source now targets version 1.1.
+Match these screens to the final candidate before uploading. See the
 [handoff](../../v1.1-preparation.md) and [capture procedure](../../../marketing/screenshot-plan.md).

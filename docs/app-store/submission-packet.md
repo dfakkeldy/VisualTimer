@@ -25,7 +25,7 @@ legal declarations or release.
 | Category | Productivity proposal; source category is Utilities. Read ASC before choosing. |
 | Platforms | iPhone/iPad with embedded widget. Watch companion is embedded and included in signed TestFlight 1.0 (75) and 1.0 (76). Physical paired-Watch acceptance is still required before Watch listing claims. No native Mac target. |
 | Locale | en-CA draft; historical en-CA/fallback notes need current ASC verification before creating en-US or asserting a name conflict. |
-| Version | Source `1.0`; choose exact candidate/build after ladder gates. |
+| Version | Source `1.1`; select the uploaded build after the ladder gates pass. |
 | Support | https://dfakkeldy.github.io/VisualTimer/support.html — HTTPS 200 on 6 Oct. |
 | Privacy | https://dfakkeldy.github.io/VisualTimer/privacy.html — HTTPS 200 on 6 Oct. |
 | Marketing | https://dfakkeldy.github.io/VisualTimer/ |
