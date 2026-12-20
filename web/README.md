@@ -43,7 +43,7 @@ live copy updates after promotion to `main`. See
 | Screens | `src/components` | Declarative timer, template, history, navigation, and settings UI |
 | Starter data | `src/data/starterTemplates.ts` | The six free starter workflows shared conceptually with the Apple app |
 | PWA shell | `public/manifest.webmanifest`, `public/sw.js` | Installation metadata and a small application-shell cache |
-| GitHub Pages package | `docs/app` | Committed production copy on `nightly`/`weekly`; not live on Pages until promoted to `main` |
+| GitHub Pages package | `docs/app` | Committed production copy; Pages serves the `main` version |
 
 The countdown is timestamp-derived rather than decrementing an integer once per
 second. This keeps the timer accurate when the browser delays callbacks or a
@@ -64,8 +64,9 @@ background tab is resumed.
 ## Browser support
 
 The production target is current evergreen browsers with ES modules, CSS grid,
-the Web Audio API, and service workers. The layout is explicitly verified at
-1536×1024 desktop and 390×844 mobile viewports. Reduced-motion preferences,
+the Web Audio API, and service workers. The original design was verified at
+1536×1024 desktop and 390×844 mobile viewports. Recheck affected layouts when
+changing the UI. Reduced-motion preferences,
 keyboard focus, semantic controls, and 44-pixel minimum touch targets are
 supported.
 
